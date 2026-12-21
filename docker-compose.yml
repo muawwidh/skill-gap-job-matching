@@ -1,0 +1,137 @@
+x-backend-environment: &backend-environment
+  PROJECT_NAME: ${PROJECT_NAME:-Skill Gap Job Matching System}
+  APP_VERSION: ${APP_VERSION:-0.1.0}
+  ENVIRONMENT: ${ENVIRONMENT:-development}
+  DEBUG: ${DEBUG:-true}
+  DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://skillgap:skillgap@db:5432/skillgap}
+  SECRET_KEY: ${SECRET_KEY:-replace-with-a-long-random-secret}
+  ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-30}
+  REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+  CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:5173","http://localhost:8080"]}
+  DENSE_MODEL_PATH: /models/multilingual-e5-small-fd1525a
+
+# Every other setting in .env (LIVE_JOBS_*, RECOMMENDATION_TOP_N, ...) reaches the
+# backend through this file; values under "environment" take precedence.
+x-backend-env-file: &backend-env-file
+  - path: .env
+    required: false
+
+x-backend-volumes: &backend-volumes
+  - ./data:/data
+  - ./models:/models:ro
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-skillgap}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-skillgap}
+      POSTGRES_DB: ${POSTGRES_DB:-skillgap}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-skillgap} -d ${POSTGRES_DB:-skillgap}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    image: skillgap-backend:local
+    build:
+      context: ./backend
+    env_file: *backend-env-file
+    environment: *backend-environment
+    ports:
+      - "8000:8000"
+
+    volumes: *backend-volumes
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  migrate:
+    image: skillgap-backend:local
+    profiles: ["maintenance"]
+    command: ["alembic", "upgrade", "head"]
+    env_file: *backend-env-file
+    environment: *backend-environment
+    volumes: *backend-volumes
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  # Optional scheduled live job import: docker compose --profile scheduler up -d job-import
+  job-import:
+    image: skillgap-backend:local
+    profiles: ["scheduler"]
+    command: ["sh", "-c", "while true; do python -m app.job_sources.cli import-live-jobs; sleep ${LIVE_JOB_IMPORT_INTERVAL_SECONDS:-86400}; done"]
+    env_file: *backend-env-file
+    environment: *backend-environment
+    volumes: *backend-volumes
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Full backend test suite: docker compose --profile test run --rm backend-tests
+  # Uses its own throwaway database (no port, no volume), never the app's database.
+  test-db:
+    image: pgvector/pgvector:pg16
+    profiles: ["test"]
+    environment:
+      POSTGRES_USER: test
+      POSTGRES_PASSWORD: test
+      POSTGRES_DB: skillgap_verify
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U test -d skillgap_verify"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  backend-tests:
+    image: skillgap-backend:local
+    profiles: ["test"]
+    working_dir: /repo/backend
+    command: ["sh", "-c", "pip install -q -r requirements/dev.txt && python -m pytest -q -rs -p no:cacheprovider"]
+    environment:
+      TEST_DATABASE_URL: postgresql+psycopg://test:test@test-db:5432/skillgap_verify
+      REAL_MODEL_PATH: /repo/models/multilingual-e5-small-fd1525a
+    volumes:
+      - .:/repo:ro
+    depends_on:
+      test-db:
+        condition: service_healthy
+    restart: "no"
+
+  frontend:
+    build:
+      context: ./frontend
+      args:  # build-time only: rebuild the frontend after changing it
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - backend
+      - frontend
+
+volumes:
+  postgres_data:

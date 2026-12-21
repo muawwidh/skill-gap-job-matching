@@ -1,0 +1,40 @@
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.coverage
+coverage.xml
+htmlcov/
+*.log
+
+# Node
+node_modules/
+dist/
+
+# Runtime data
+uploads/
+storage/
+*.db
+*.sqlite
+*.sqlite3
+
+# Local taxonomy packages and database backups
+/esco-*.zip
+/phase4-*.dump
+db_31_0_csv.zip
+/ESCO dataset - v1.2.1 - classification - en - csv/
+
+# OS/editor
+.DS_Store
+.idea/
+.vscode/
+
+/phase4-before-upgrade-*.dump
+
+# Locally provisioned Phase 5 model artifacts
+/models/
+/evaluation-private/
+/evaluation/local/
